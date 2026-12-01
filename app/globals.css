@@ -1,0 +1,143 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: #000;
+  color: #f5f0e8;
+  font-family: Georgia, 'Times New Roman', serif;
+}
+
+main {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem 1rem;
+}
+
+.wordmark {
+  font-size: 3.5rem;
+  letter-spacing: 0.02em;
+  margin: 0;
+  font-weight: 400;
+}
+
+.wordmark .ember {
+  color: #e07840;
+}
+
+.tagline {
+  margin: 0.5rem 0 2.5rem;
+  color: #b8ab98;
+  font-size: 1.05rem;
+  letter-spacing: 0.04em;
+}
+
+.card {
+  width: 100%;
+  max-width: 360px;
+  background: #111;
+  border: 1px solid #2a2a2a;
+  border-radius: 12px;
+  padding: 1.5rem;
+  margin-bottom: 1.25rem;
+}
+
+.card h2 {
+  margin: 0 0 1rem;
+  font-size: 1.15rem;
+  font-weight: 400;
+  color: #f5f0e8;
+}
+
+label {
+  display: block;
+  font-size: 0.85rem;
+  color: #b8ab98;
+  margin-bottom: 0.35rem;
+}
+
+input {
+  width: 100%;
+  padding: 0.65rem 0.75rem;
+  margin-bottom: 1rem;
+  background: #000;
+  border: 1px solid #333;
+  border-radius: 8px;
+  color: #f5f0e8;
+  font-size: 1rem;
+  font-family: inherit;
+}
+
+input:focus {
+  outline: none;
+  border-color: #e07840;
+}
+
+button {
+  width: 100%;
+  padding: 0.7rem 1rem;
+  background: #e07840;
+  color: #000;
+  border: none;
+  border-radius: 8px;
+  font-size: 1rem;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+button.secondary {
+  background: transparent;
+  color: #f5f0e8;
+  border: 1px solid #444;
+}
+
+.message {
+  width: 100%;
+  max-width: 360px;
+  border-radius: 8px;
+  padding: 0.75rem 1rem;
+  margin-bottom: 1.25rem;
+  font-size: 0.95rem;
+  line-height: 1.4;
+}
+
+.message.error {
+  background: #2a1215;
+  border: 1px solid #7a2e35;
+  color: #f3c1c5;
+}
+
+.message.success {
+  background: #12291a;
+  border: 1px solid #2e7a4a;
+  color: #c1f3d4;
+}
+
+.message.note {
+  background: #1a1a1a;
+  border: 1px solid #333;
+  color: #b8ab98;
+  text-align: center;
+}
+
+.signed-in-email {
+  text-align: center;
+  margin: 0 0 1.25rem;
+  color: #b8ab98;
+}
+
+.signed-in-email strong {
+  color: #f5f0e8;
+  font-weight: 400;
+}
