@@ -123,6 +123,35 @@ export default function Home() {
     item.user_id === session?.user?.id && savedName
       ? savedName
       : item.author_name || 'Member'
+  // Profile photo, saved in auth metadata like the first name.
+  const myAvatar = String(
+    session?.user?.user_metadata?.avatar_url || '').trim()
+  // Own older posts/comments predate profile photos; show the current
+  // photo for them, same trick as authorLabel for names.
+  const authorAvatar = (item) =>
+    item.user_id === session?.user?.id && myAvatar
+      ? myAvatar
+      : item.author_avatar || ''
+  function renderAvatar(name, url, size = 'md') {
+    return url ? (
+      <img className={`avatar avatar-${size}`} src={url}
+        alt={name ? `${name}’s profile photo` : 'Profile photo'} />
+    ) : (
+      <span className={`avatar avatar-${size} avatar-initial`}
+        aria-hidden="true">
+        {(name || 'M').charAt(0).toUpperCase()}
+      </span>
+    )
+  }
+  // author_avatar is a newer column; until its SQL has been run,
+  // writes retry without it instead of failing.
+  function isMissingAvatarColumn(err) {
+    if (!err) return false
+    const msg = `${err.code || ''} ${err.message || ''}`.toLowerCase()
+    return msg.includes('author_avatar') &&
+      (msg.includes('pgrst204') || msg.includes('42703') ||
+        msg.includes('column') || msg.includes('schema cache'))
+  }
 
   useEffect(() => {
     if (!isSupabaseConfigured) return
@@ -312,6 +341,45 @@ export default function Home() {
     setEditingName(false); setNameDraft('')
     setSuccess('Name saved.')
   }
+  async function pickAvatar(e) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    setBusy(true); setError(''); setSuccess('')
+    const photo = await uploadPhoto(file, 'avatar')
+    if (photo.error) {
+      setBusy(false)
+      if (isMissingSetup(photo.error)) setSetupNeeded(true)
+      else setError(`Profile photo upload failed: ${photo.error.message}`)
+      return
+    }
+    const { data, error: err } = await supabase.auth.updateUser({
+      data: { avatar_url: photo.photo_url },
+    })
+    if (err) {
+      setBusy(false)
+      setError(`Your profile photo didn't save: ${err.message}`)
+      return
+    }
+    if (data?.user) {
+      setSession((prev) => (prev ? { ...prev, user: data.user } : prev))
+    }
+    // Best effort: put the new photo on your older posts too, so other
+    // people see it there. Ignored until the author_avatar column exists.
+    await supabase.from('posts').update({ author_avatar: photo.photo_url })
+      .eq('user_id', session.user.id)
+    setPosts((prev) => prev.map((p) =>
+      p.user_id === session.user.id
+        ? { ...p, author_avatar: photo.photo_url } : p))
+    setPersonPosts((prev) => prev.map((p) =>
+      p.user_id === session.user.id
+        ? { ...p, author_avatar: photo.photo_url } : p))
+    setComments((prev) => prev.map((c) =>
+      c.user_id === session.user.id
+        ? { ...c, author_avatar: photo.photo_url } : c))
+    setBusy(false)
+    setSuccess('Profile photo saved.')
+  }
 
   // ---------- goal ----------
   async function saveGoal(e) {
@@ -387,19 +455,32 @@ export default function Home() {
     const fields = {
       note: note.trim(),
       author_name: displayName(session.user),
+      author_avatar: myAvatar || '',
       goal_title: goal?.title || myPostToday?.goal_title || '',
       ...(photo ? { photo_url: photo.photo_url, photo_path: photo.photo_path } : {}),
     }
     // One post a day; posting again the same day updates that post.
-    let { error: err } = myPostToday
-      ? await supabase.from('posts').update(fields).eq('id', myPostToday.id)
-      : await supabase.from('posts').insert({
-          user_id: uid, post_date: today, ...fields,
-        })
+    const writePost = (f) => (myPostToday
+      ? supabase.from('posts').update(f).eq('id', myPostToday.id)
+      : supabase.from('posts').insert({
+          user_id: uid, post_date: today, ...f,
+        }))
+    let { error: err } = await writePost(fields)
+    if (isMissingAvatarColumn(err)) {
+      const { author_avatar, ...withoutAvatar } = fields
+      ;({ error: err } = await writePost(withoutAvatar))
+      if (!err) Object.assign(fields, withoutAvatar)
+      delete fields.author_avatar
+    }
     if (err?.code === '23505') {
       // A post for today exists but wasn't loaded; update it in place.
       ;({ error: err } = await supabase.from('posts').update(fields)
         .eq('user_id', uid).eq('post_date', today))
+      if (isMissingAvatarColumn(err)) {
+        const { author_avatar, ...withoutAvatar } = fields
+        ;({ error: err } = await supabase.from('posts').update(withoutAvatar)
+          .eq('user_id', uid).eq('post_date', today))
+      }
     }
     setBusy(false)
     if (err) {
@@ -490,13 +571,19 @@ export default function Home() {
   async function submitComment(post) {
     const body = (commentDrafts[post.id] || '').trim()
     if (!body) return
-    const { error: err } = await supabase.from('comments').insert({
+    const comment = {
       post_id: post.id,
       user_id: session.user.id,
       parent_id: replyTo[post.id] || null,
       author_name: displayName(session.user),
+      author_avatar: myAvatar || '',
       body,
-    })
+    }
+    let { error: err } = await supabase.from('comments').insert(comment)
+    if (isMissingAvatarColumn(err)) {
+      const { author_avatar, ...withoutAvatar } = comment
+      ;({ error: err } = await supabase.from('comments').insert(withoutAvatar))
+    }
     if (err) { setError(err.message); return }
     setCommentDrafts((d) => ({ ...d, [post.id]: '' }))
     setReplyTo((r) => ({ ...r, [post.id]: null }))
@@ -521,6 +608,7 @@ export default function Home() {
     const replies = (id) => list.filter((c) => c.parent_id === id)
     const row = (c, indent) => (
       <div key={c.id} className={indent ? 'comment reply' : 'comment'}>
+        {renderAvatar(authorLabel(c), authorAvatar(c), 'sm')}
         <strong>{authorLabel(c)}</strong> {c.body}{' '}
         <button type="button" className="linkbtn"
           onClick={() => setReplyTo((r) => ({ ...r, [post.id]: c.parent_id || c.id }))}>
@@ -638,6 +726,9 @@ export default function Home() {
       ? displayName(session.user)
       : view.nameHint ||
         (personPosts[0] ? authorLabel(personPosts[0]) : 'Member')
+    const personAvatar = isOwn
+      ? myAvatar
+      : personPosts.find((p) => p.author_avatar)?.author_avatar || ''
     const heroPost = monthPosts[0] || null
     const todayPost = monthPosts.find((p) => p.post_date === today) || null
     // Cheers/comments on the personal page hang on today's post, or the
@@ -681,16 +772,31 @@ export default function Home() {
         </div>
 
         <header className="person-header">
-          <div className="day-label">
-            {isThisMonth
-              ? `Day ${dayOfMonth} of ${mName}`
-              : `${mName} ${monthDate(ym).getFullYear()}`}
+          <div className="person-avatar-wrap">
+            {renderAvatar(personName, personAvatar, 'lg')}
+            {isOwn && (
+              <>
+                <label htmlFor="avatar-photo" className="add-photo-btn">
+                  {busy ? 'Saving…' : myAvatar ? 'Change photo' : 'Add your photo'}
+                </label>
+                <input id="avatar-photo" className="visually-hidden"
+                  type="file" accept="image/*" disabled={busy}
+                  onChange={pickAvatar} />
+              </>
+            )}
           </div>
-          <div className="person-name">{personName}</div>
-          <h2 className="person-goal">
-            {goalTitle || `No goal set for ${mName}`}
-          </h2>
-          <div className="muted">Started {startLabel}</div>
+          <div className="person-header-main">
+            <div className="day-label">
+              {isThisMonth
+                ? `Day ${dayOfMonth} of ${mName}`
+                : `${mName} ${monthDate(ym).getFullYear()}`}
+            </div>
+            <div className="person-name">{personName}</div>
+            <h2 className="person-goal">
+              {goalTitle || `No goal set for ${mName}`}
+            </h2>
+            <div className="muted">Started {startLabel}</div>
+          </div>
         </header>
 
         <div className="tabs" role="tablist">
@@ -778,7 +884,10 @@ export default function Home() {
                       </span>
                     </div>
                     <div className="post-body">
-                      <div className="post-author">{authorLabel(post)}</div>
+                      <div className="post-author">
+                        {renderAvatar(authorLabel(post), authorAvatar(post), 'md')}
+                        <span>{authorLabel(post)}</span>
+                      </div>
                       <div className="post-date">
                         {prettyPostDate(post.post_date, today)}
                       </div>
@@ -1008,13 +1117,20 @@ export default function Home() {
       ) : (
         <div className="inside">
           <div className="topbar">
-            <span>Signed in as <strong>{displayName(session.user)}</strong></span>
+            <button type="button" className="profile-btn"
+              title="Your page" aria-label="Your page"
+              onClick={() => openPerson(session.user.id, thisMonth)}>
+              {renderAvatar(displayName(session.user), myAvatar, 'top')}
+              <span className="profile-btn-text">
+                <span className="profile-btn-name">
+                  {displayName(session.user)}
+                </span>
+                <span className="profile-btn-hint">
+                  {myAvatar ? 'Your page' : 'Add your photo'}
+                </span>
+              </span>
+            </button>
             <span className="topbar-actions">
-              <button type="button" className="initial-btn"
-                title="Your page" aria-label="Your page"
-                onClick={() => openPerson(session.user.id, thisMonth)}>
-                {displayName(session.user).charAt(0).toUpperCase()}
-              </button>
               {savedName && !editingName && (
                 <button type="button" className="secondary small"
                   onClick={() => { setNameDraft(savedName); setEditingName(true) }}>
@@ -1142,7 +1258,8 @@ export default function Home() {
                             post.user_id,
                             String(post.post_date).slice(0, 7),
                             authorLabel(post))}>
-                          {authorLabel(post)}
+                          {renderAvatar(authorLabel(post), authorAvatar(post), 'md')}
+                          <span>{authorLabel(post)}</span>
                         </button>
                         <div className="post-date">{prettyPostDate(post.post_date, today)}</div>
                         {post.goal_title && <div className="post-goal">{post.goal_title}</div>}

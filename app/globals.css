@@ -145,7 +145,7 @@ button.secondary {
 /* ---- inside the app ---- */
 main.app { justify-content: flex-start; }
 .inside { width: 100%; max-width: 720px; display: flex; flex-direction: column; align-items: center; }
-.topbar { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 1rem; color: #b8ab98; font-size: .9rem; margin-bottom: 1.25rem; }
+.topbar { width: 100%; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .75rem 1rem; color: #b8ab98; font-size: .9rem; margin-bottom: 1.25rem; }
 .topbar strong { color: #f5f0e8; font-weight: 400; }
 button.small { width: auto; padding: .45rem .9rem; font-size: .9rem; }
 .card.wide, .message.wide { max-width: 720px; }
@@ -171,7 +171,7 @@ input[type="file"] { padding: .5rem; }
 .post { background: #111; border: 1px solid #2a2a2a; border-radius: 12px; overflow: hidden; }
 .post img { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; display: block; background: #000; }
 .post-body { padding: .8rem; }
-.post-author { font-size: 1rem; }
+.post-author { font-size: 1rem; display: flex; align-items: center; gap: .55rem; }
 .post-goal { color: #e07840; font-size: .82rem; margin-top: .15rem; }
 .post-note { color: #d8cfc0; line-height: 1.4; margin: .5rem 0; font-size: .95rem; }
 button.cheer { width: auto; padding: .4rem .9rem; font-size: .9rem; background: transparent; color: #f5f0e8; border: 1px solid #444; border-radius: 999px; }
@@ -190,10 +190,10 @@ button.cheer.on { background: #e07840; color: #000; border-color: #e07840; }
 .topbar-actions { display: inline-flex; align-items: center; gap: .5rem; }
 button.initial-btn { width: 2.1rem; height: 2.1rem; padding: 0; border-radius: 50%; background: #e07840; color: #000; font-size: 1rem; line-height: 1; }
 .clickable { cursor: pointer; }
-button.post-author-btn { width: auto; padding: 0; background: none; color: #f5f0e8; font-size: 1rem; text-align: left; }
+button.post-author-btn { width: auto; padding: 0; background: none; color: #f5f0e8; font-size: 1rem; text-align: left; display: flex; align-items: center; gap: .55rem; }
 .person { width: 100%; display: flex; flex-direction: column; align-items: stretch; }
 .person-topbar { display: flex; justify-content: flex-start; margin-bottom: 1rem; }
-.person-header { text-align: left; margin-bottom: 1.25rem; }
+.person-header { text-align: left; margin-bottom: 1.25rem; display: flex; gap: 1.1rem; align-items: center; }
 .day-label { color: #e07840; text-transform: uppercase; letter-spacing: .08em; font-size: .8rem; margin-bottom: .35rem; }
 .person-name { font-size: 1.15rem; color: #b8ab98; }
 .person-goal { font-size: 2rem; font-weight: 400; line-height: 1.2; margin: .25rem 0 .5rem; }
@@ -217,3 +217,25 @@ button.goal-row { display: flex; align-items: center; gap: 1rem; width: 100%; te
 .goal-row-title { font-size: 1.05rem; line-height: 1.3; }
 .goal-row-badge { color: #e07840; font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; }
 .goal-row-arrow { color: #b8ab98; font-size: 1.2rem; }
+
+/* ---- profile photos ---- */
+.avatar { border-radius: 50%; object-fit: cover; flex: none; display: inline-flex; align-items: center; justify-content: center; background: #111; border: 2px solid #e07840; }
+img.avatar { aspect-ratio: auto; }
+.post img.avatar-sm { width: 28px; height: 28px; aspect-ratio: auto; }
+.post img.avatar-md { width: 40px; height: 40px; aspect-ratio: auto; }
+.avatar-sm { width: 28px; height: 28px; font-size: .85rem; }
+.avatar-md { width: 40px; height: 40px; font-size: 1.05rem; }
+.avatar-top { width: 56px; height: 56px; font-size: 1.4rem; }
+.avatar-lg { width: 92px; height: 92px; font-size: 2.2rem; }
+.avatar-initial { background: #e07840; color: #000; line-height: 1; }
+button.profile-btn { width: auto; display: flex; align-items: center; gap: .75rem; background: #111; color: #f5f0e8; border: 1px solid #2a2a2a; border-radius: 999px; padding: .35rem 1.1rem .35rem .35rem; text-align: left; }
+.profile-btn-text { display: flex; flex-direction: column; gap: .1rem; }
+.profile-btn-name { font-size: 1.05rem; line-height: 1.15; }
+.profile-btn-hint { color: #e07840; font-size: .82rem; line-height: 1.15; }
+.topbar-actions { margin-left: auto; }
+.person-avatar-wrap { display: flex; flex-direction: column; align-items: center; gap: .55rem; flex: none; }
+.person-header-main { flex: 1; min-width: 0; }
+label.add-photo-btn { display: inline-block; margin: 0; padding: .45rem .9rem; background: transparent; color: #f5f0e8; border: 1px solid #444; border-radius: 8px; font-size: .9rem; cursor: pointer; text-align: center; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+.comment .avatar { vertical-align: middle; margin-right: .4rem; }
+@media (max-width: 420px) { .avatar-lg { width: 76px; height: 76px; } .person-header { gap: .85rem; } }
