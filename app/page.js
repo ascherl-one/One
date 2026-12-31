@@ -690,12 +690,12 @@ export default function Home() {
   function renderTodayPost() {
     if (myPostToday && !showPostForm) {
       return (
-        <>
+        <div className="today-posted-row">
           <p className="muted">You&rsquo;ve posted today. That&rsquo;s the rep.</p>
-          <button type="button" className="secondary" onClick={openPostForm}>
+          <button type="button" className="secondary small" onClick={openPostForm}>
             Update today&rsquo;s post
           </button>
-        </>
+        </div>
       )
     }
     if (!myPostToday && !showPostForm && view) {
@@ -720,7 +720,7 @@ export default function Home() {
         )}
         {photoPreview && <img className="preview" src={photoPreview} alt="Your photo preview" />}
         <label htmlFor="note">Note</label>
-        <textarea id="note" rows={3} maxLength={500} value={note}
+        <textarea id="note" rows={2} maxLength={500} value={note}
           onChange={(e) => setNote(e.target.value)}
           placeholder="One quiet line about today…" />
         <button type="submit" disabled={busy}>
@@ -925,7 +925,7 @@ export default function Home() {
             )}
 
             {isOwn && isThisMonth && (
-              <section className="card wide">
+              <section className="card wide compact today-card">
                 <h2>Today</h2>
                 {renderTodayPost()}
               </section>
@@ -1052,7 +1052,7 @@ export default function Home() {
                     {isOwn && ' When an idea for a future month pops up, tie it up here.'}
                   </p>
                 ) : (
-                  <div className="feed" style={{ marginTop: '1.25rem' }}>
+                  <div className="feed dock-feed" style={{ marginTop: '1.25rem' }}>
                     {dockItems.map((item) => (
                       <article key={item.id} className="post">
                         {item.photo_url && (
@@ -1299,7 +1299,7 @@ export default function Home() {
                 <div className="muted small-text">Orange = posted · Grey = missed</div>
               </section>
 
-              <section className="card wide">
+              <section className="card wide compact goal-card">
                 <h2>{monthName}&rsquo;s goal</h2>
                 {insideLoading ? (
                   <p className="muted">Loading&hellip;</p>
@@ -1336,7 +1336,7 @@ export default function Home() {
                 )}
               </section>
 
-              <section className="card wide">
+              <section className="card wide compact today-card">
                 <h2>Today</h2>
                 {renderTodayPost()}
               </section>
