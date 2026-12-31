@@ -16,6 +16,13 @@ function monthStartString(d = new Date()) {
 function daysInMonth(d = new Date()) {
   return new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()
 }
+// 'YYYY-MM' -> a Date on the 1st of that month (local noon, DST-safe)
+function monthDate(ym) {
+  return new Date(`${ym}-01T12:00:00`)
+}
+function monthLabel(ym) {
+  return monthDate(ym).toLocaleString(undefined, { month: 'long' })
+}
 function displayName(user) {
   const meta = user?.user_metadata?.full_name || user?.user_metadata?.name
   if (meta && String(meta).trim()) return String(meta).trim()
@@ -74,10 +81,26 @@ export default function Home() {
   const [photoFile, setPhotoFile] = useState(null)
   const [photoPreview, setPhotoPreview] = useState('')
   const [note, setNote] = useState('')
+  const [showPostForm, setShowPostForm] = useState(false)
   const [commentDrafts, setCommentDrafts] = useState({})
   const [replyTo, setReplyTo] = useState({}) // postId -> parent comment id
   const [nameDraft, setNameDraft] = useState('')
   const [editingName, setEditingName] = useState(false)
+
+  // personal page state: view = { userId, month: 'YYYY-MM', nameHint }
+  const [view, setView] = useState(null)
+  const [personTab, setPersonTab] = useState('now') // now | dock | goals
+  const [personLoading, setPersonLoading] = useState(false)
+  const [personGoals, setPersonGoals] = useState([])
+  const [personPosts, setPersonPosts] = useState([])
+  const [dockItems, setDockItems] = useState([])
+  const [dockSetupNeeded, setDockSetupNeeded] = useState(false)
+  const [showDockForm, setShowDockForm] = useState(false)
+  const [dockKind, setDockKind] = useState('idea') // idea | photo | link
+  const [dockText, setDockText] = useState('')
+  const [dockUrl, setDockUrl] = useState('')
+  const [dockPhotoFile, setDockPhotoFile] = useState(null)
+  const [dockPhotoPreview, setDockPhotoPreview] = useState('')
 
   const today = localDateString()
   const now = new Date()
@@ -87,6 +110,7 @@ export default function Home() {
   const monthName = now.toLocaleString(undefined, { month: 'long' })
   const nextMonthName = new Date(now.getFullYear(), now.getMonth() + 1, 1)
     .toLocaleString(undefined, { month: 'long' })
+  const thisMonth = today.slice(0, 7) // YYYY-MM
   const myPostToday = posts.find(
     (p) => p.user_id === session?.user?.id && p.post_date === today)
   // First name the user chose for their posts, if they've set one.
@@ -118,7 +142,6 @@ export default function Home() {
   const loadInside = useCallback(async () => {
     if (!session) return
     const uid = session.user.id
-    const thisMonth = monthStartString().slice(0, 7) // YYYY-MM
     const [goalRes, postsRes, mineRes] = await Promise.all([
       // Fetch recent goals and match this month in code, so the goal is
       // found however the month value comes back (date or timestamp).
@@ -163,9 +186,76 @@ export default function Home() {
     } else {
       setCheers([]); setComments([])
     }
-  }, [session, today])
+  }, [session, today, thisMonth])
 
   useEffect(() => { loadInside() }, [loadInside])
+
+  // ---------- personal page ----------
+  const loadPerson = useCallback(async (userId) => {
+    setPersonLoading(true)
+    const [goalsRes, postsRes, dockRes] = await Promise.all([
+      supabase.from('goals').select('*').eq('user_id', userId)
+        .order('month', { ascending: false }).limit(60),
+      supabase.from('posts').select('*').eq('user_id', userId)
+        .order('post_date', { ascending: false })
+        .order('created_at', { ascending: false })
+        .limit(400),
+      supabase.from('dock_items').select('*').eq('user_id', userId)
+        .order('created_at', { ascending: false }).limit(200),
+    ])
+    if (!goalsRes.error) setPersonGoals(goalsRes.data || [])
+    const theirPosts = postsRes.data || []
+    if (!postsRes.error) setPersonPosts(theirPosts)
+    // The Dream Dock table is newer than the rest; until its SQL has
+    // been run, only the Dock tab says so — nothing else breaks.
+    if (dockRes.error) {
+      setDockSetupNeeded(isMissingSetup(dockRes.error))
+      setDockItems([])
+      if (!isMissingSetup(dockRes.error)) {
+        setError(`Couldn't load the Dream Dock: ${dockRes.error.message}`)
+      }
+    } else {
+      setDockSetupNeeded(false)
+      setDockItems(dockRes.data || [])
+    }
+    setPersonLoading(false)
+
+    // Cheers/comments for their posts (some may be older than the feed).
+    if (theirPosts.length) {
+      const ids = theirPosts.map((p) => p.id)
+      const [cheersRes, commentsRes] = await Promise.all([
+        supabase.from('cheers').select('*').in('post_id', ids),
+        supabase.from('comments').select('*').in('post_id', ids).order('created_at', { ascending: true }),
+      ])
+      if (!cheersRes.error) {
+        setCheers((prev) => {
+          const seen = new Set(prev.map((c) => `${c.post_id}:${c.user_id}`))
+          return [...prev, ...(cheersRes.data || [])
+            .filter((c) => !seen.has(`${c.post_id}:${c.user_id}`))]
+        })
+      }
+      if (!commentsRes.error) {
+        setComments((prev) => {
+          const seen = new Set(prev.map((c) => c.id))
+          return [...prev, ...(commentsRes.data || []).filter((c) => !seen.has(c.id))]
+        })
+      }
+    }
+  }, [])
+
+  function openPerson(userId, month, nameHint) {
+    setError(''); setSuccess('')
+    setPersonTab('now')
+    setShowDockForm(false)
+    setView({ userId, month: month || thisMonth, nameHint: nameHint || '' })
+    loadPerson(userId)
+    if (typeof window !== 'undefined') window.scrollTo(0, 0)
+  }
+  function closePerson() {
+    setView(null)
+    setShowPostForm(false)
+    loadInside()
+  }
 
   // ---------- auth ----------
   async function handleSignIn(e) {
@@ -216,6 +306,8 @@ export default function Home() {
       .eq('user_id', session.user.id)
     setPosts((prev) => prev.map((p) =>
       p.user_id === session.user.id ? { ...p, author_name: name } : p))
+    setPersonPosts((prev) => prev.map((p) =>
+      p.user_id === session.user.id ? { ...p, author_name: name } : p))
     setBusy(false)
     setEditingName(false); setNameDraft('')
     setSuccess('Name saved.')
@@ -254,48 +346,132 @@ export default function Home() {
     setSuccess('Goal saved.')
   }
 
-  // ---------- today's post ----------
+  // ---------- today's post (same-day repost updates) ----------
   function pickPhoto(e) {
     const file = e.target.files?.[0]
     setPhotoFile(file || null)
     setPhotoPreview(file ? URL.createObjectURL(file) : '')
   }
+  function openPostForm() {
+    // Updating today's post: start from today's note, photo optional.
+    setNote(myPostToday?.note || '')
+    setPhotoFile(null); setPhotoPreview('')
+    setShowPostForm(true)
+  }
+  async function uploadPhoto(file, prefix) {
+    const uid = session.user.id
+    const ext = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg'
+    const path = `${uid}/${prefix}-${Date.now()}.${ext}`
+    const up = await supabase.storage.from('photos').upload(path, file, {
+      cacheControl: '3600', upsert: false, contentType: file.type || undefined,
+    })
+    if (up.error) return { error: up.error }
+    const { data: pub } = supabase.storage.from('photos').getPublicUrl(path)
+    return { photo_url: pub.publicUrl, photo_path: path }
+  }
   async function submitPost(e) {
     e.preventDefault()
-    if (!photoFile) { setError('Pick today’s photo first.'); return }
+    if (!photoFile && !myPostToday) { setError('Pick today’s photo first.'); return }
     setBusy(true); setError(''); setSuccess('')
     const uid = session.user.id
-    const ext = (photoFile.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg'
-    const path = `${uid}/${today}-${Date.now()}.${ext}`
-    const up = await supabase.storage.from('photos').upload(path, photoFile, {
-      cacheControl: '3600', upsert: false, contentType: photoFile.type || undefined,
-    })
-    if (up.error) {
-      setBusy(false)
-      if (isMissingSetup(up.error)) setSetupNeeded(true)
-      else setError(`Photo upload failed: ${up.error.message}`)
-      return
+    let photo = null
+    if (photoFile) {
+      photo = await uploadPhoto(photoFile, today)
+      if (photo.error) {
+        setBusy(false)
+        if (isMissingSetup(photo.error)) setSetupNeeded(true)
+        else setError(`Photo upload failed: ${photo.error.message}`)
+        return
+      }
     }
-    const { data: pub } = supabase.storage.from('photos').getPublicUrl(path)
-    const { error: err } = await supabase.from('posts').insert({
-      user_id: uid,
-      post_date: today,
-      photo_url: pub.publicUrl,
-      photo_path: path,
+    const fields = {
       note: note.trim(),
       author_name: displayName(session.user),
-      goal_title: goal?.title || '',
-    })
+      goal_title: goal?.title || myPostToday?.goal_title || '',
+      ...(photo ? { photo_url: photo.photo_url, photo_path: photo.photo_path } : {}),
+    }
+    // One post a day; posting again the same day updates that post.
+    let { error: err } = myPostToday
+      ? await supabase.from('posts').update(fields).eq('id', myPostToday.id)
+      : await supabase.from('posts').insert({
+          user_id: uid, post_date: today, ...fields,
+        })
+    if (err?.code === '23505') {
+      // A post for today exists but wasn't loaded; update it in place.
+      ;({ error: err } = await supabase.from('posts').update(fields)
+        .eq('user_id', uid).eq('post_date', today))
+    }
     setBusy(false)
     if (err) {
       if (isMissingSetup(err)) setSetupNeeded(true)
-      else if (err.code === '23505') setError('You already posted today — one photo a day. See you tomorrow.')
       else setError(err.message)
       return
     }
     setPhotoFile(null); setPhotoPreview(''); setNote('')
-    setSuccess('Posted. That’s today’s rep.')
+    setShowPostForm(false)
+    setSuccess(myPostToday ? 'Updated. That’s today’s rep.' : 'Posted. That’s today’s rep.')
     loadInside()
+    if (view) loadPerson(view.userId)
+  }
+
+  // ---------- Dream Dock ----------
+  function pickDockPhoto(e) {
+    const file = e.target.files?.[0]
+    setDockPhotoFile(file || null)
+    setDockPhotoPreview(file ? URL.createObjectURL(file) : '')
+  }
+  async function submitDockItem(e) {
+    e.preventDefault()
+    const text = dockText.trim()
+    let url = dockUrl.trim()
+    if (dockKind === 'idea' && !text && !dockPhotoFile) {
+      setError('Write the idea, or pick a photo for it.'); return
+    }
+    if (dockKind === 'photo' && !dockPhotoFile) {
+      setError('Pick a photo for the dock.'); return
+    }
+    if (dockKind === 'link') {
+      if (!url) { setError('Paste the link.'); return }
+      if (!/^https?:\/\//i.test(url)) url = `https://${url}`
+    }
+    setBusy(true); setError(''); setSuccess('')
+    let photo = null
+    if (dockPhotoFile && dockKind !== 'link') {
+      photo = await uploadPhoto(dockPhotoFile, 'dock')
+      if (photo.error) {
+        setBusy(false)
+        setError(`Photo upload failed: ${photo.error.message}`)
+        return
+      }
+    }
+    const { data, error: err } = await supabase.from('dock_items').insert({
+      user_id: session.user.id,
+      kind: dockKind,
+      text,
+      url: dockKind === 'link' ? url : '',
+      photo_url: photo?.photo_url || null,
+      photo_path: photo?.photo_path || null,
+      author_name: displayName(session.user),
+    }).select().single()
+    setBusy(false)
+    if (err) {
+      if (isMissingSetup(err)) setDockSetupNeeded(true)
+      else setError(`That didn't save to the dock: ${err.message}`)
+      return
+    }
+    setDockItems((prev) => [data, ...prev])
+    setDockText(''); setDockUrl('')
+    setDockPhotoFile(null); setDockPhotoPreview('')
+    setShowDockForm(false)
+    setSuccess('Saved to the dock.')
+  }
+  async function removeDockItem(item) {
+    setBusy(true); setError('')
+    const { error: err } = await supabase.from('dock_items')
+      .delete().eq('id', item.id)
+    setBusy(false)
+    if (err) { setError(`Couldn't take that off the dock: ${err.message}`); return }
+    setDockItems((prev) => prev.filter((d) => d.id !== item.id))
   }
 
   // ---------- cheers + comments ----------
@@ -325,6 +501,7 @@ export default function Home() {
     setCommentDrafts((d) => ({ ...d, [post.id]: '' }))
     setReplyTo((r) => ({ ...r, [post.id]: null }))
     loadInside()
+    if (view) loadPerson(view.userId)
   }
 
   const repDots = useMemo(() => {
@@ -353,6 +530,440 @@ export default function Home() {
       </div>
     )
     return top.map((c) => row(c, false))
+  }
+
+  function renderCheerButton(post) {
+    const postCheers = cheers.filter((c) => c.post_id === post.id)
+    const iCheered = postCheers.some((c) => c.user_id === session.user.id)
+    return (
+      <button type="button" className={iCheered ? 'cheer on' : 'cheer'}
+        onClick={() => toggleCheer(post)}>
+        {iCheered ? 'Cheered' : 'Cheers'}{postCheers.length ? ` · ${postCheers.length}` : ''}
+      </button>
+    )
+  }
+
+  function renderCommentBox(post) {
+    return (
+      <>
+        <div className="comments">{renderComments(post)}</div>
+        {replyTo[post.id] && (
+          <div className="muted small-text">
+            Replying…{' '}
+            <button type="button" className="linkbtn"
+              onClick={() => setReplyTo((r) => ({ ...r, [post.id]: null }))}>
+              cancel
+            </button>
+          </div>
+        )}
+        <div className="comment-form">
+          <input
+            placeholder={replyTo[post.id] ? 'Reply' : 'Comment'}
+            maxLength={500}
+            value={commentDrafts[post.id] || ''}
+            onChange={(e) => setCommentDrafts((d) => ({ ...d, [post.id]: e.target.value }))}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); submitComment(post) } }}
+          />
+          <button type="button" className="small" onClick={() => submitComment(post)}>Send</button>
+        </div>
+      </>
+    )
+  }
+
+  // Add today's photo / update today's post. Used on the home page and
+  // on your own personal page.
+  function renderTodayPost() {
+    if (myPostToday && !showPostForm) {
+      return (
+        <>
+          <p className="muted">You&rsquo;ve posted today. That&rsquo;s the rep.</p>
+          <button type="button" className="secondary" onClick={openPostForm}>
+            Update today&rsquo;s post
+          </button>
+        </>
+      )
+    }
+    if (!myPostToday && !showPostForm && view) {
+      return (
+        <button type="button" onClick={openPostForm}>
+          Add today&rsquo;s photo
+        </button>
+      )
+    }
+    return (
+      <form onSubmit={submitPost}>
+        <label htmlFor="photo">Today&rsquo;s photo</label>
+        {myPostToday && !photoPreview && (
+          <img className="preview" src={myPostToday.photo_url} alt="Today’s photo" />
+        )}
+        <input id="photo" type="file" accept="image/*"
+          required={!myPostToday} onChange={pickPhoto} />
+        {myPostToday && !photoFile && (
+          <p className="muted small-text">
+            No new photo picked — today&rsquo;s photo stays as it is.
+          </p>
+        )}
+        {photoPreview && <img className="preview" src={photoPreview} alt="Your photo preview" />}
+        <label htmlFor="note">Note</label>
+        <textarea id="note" rows={3} maxLength={500} value={note}
+          onChange={(e) => setNote(e.target.value)}
+          placeholder="One quiet line about today…" />
+        <button type="submit" disabled={busy}>
+          {busy ? 'Posting…' : myPostToday ? 'Update today’s post' : 'Post today'}
+        </button>
+        {showPostForm && (
+          <button type="button" className="secondary"
+            style={{ marginTop: '.5rem' }}
+            onClick={() => { setShowPostForm(false); setPhotoFile(null); setPhotoPreview('') }}>
+            Cancel
+          </button>
+        )}
+      </form>
+    )
+  }
+
+  // ---------- personal page pieces ----------
+  function renderPersonPage() {
+    const isOwn = view.userId === session.user.id
+    const ym = view.month
+    const isThisMonth = ym === thisMonth
+    const mName = monthLabel(ym)
+    const mDays = daysInMonth(monthDate(ym))
+    const monthPosts = personPosts
+      .filter((p) => String(p.post_date).slice(0, 7) === ym)
+    const goalRow = personGoals.find((g) => String(g.month).slice(0, 7) === ym)
+    const goalTitle = goalRow?.title ||
+      monthPosts.find((p) => p.goal_title)?.goal_title || ''
+    const personName = isOwn
+      ? displayName(session.user)
+      : view.nameHint ||
+        (personPosts[0] ? authorLabel(personPosts[0]) : 'Member')
+    const heroPost = monthPosts[0] || null
+    const todayPost = monthPosts.find((p) => p.post_date === today) || null
+    // Cheers/comments on the personal page hang on today's post, or the
+    // month's most recent post when there is no post today.
+    const focusPost = todayPost || heroPost
+    const pastPosts = monthPosts.filter((p) => p.post_date < today)
+    const postedDays = new Set(
+      monthPosts.map((p) => Number(String(p.post_date).slice(8, 10))))
+    const startLabel = monthDate(ym).toLocaleDateString(undefined, {
+      weekday: 'long', month: 'long', day: 'numeric',
+      ...(monthDate(ym).getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}),
+    })
+
+    // Goals tab rows: every goal month, plus any month with posts but
+    // no goal row (goal title taken from those posts).
+    const goalMonths = new Map()
+    for (const g of personGoals) {
+      goalMonths.set(String(g.month).slice(0, 7), g.title)
+    }
+    for (const p of personPosts) {
+      const m = String(p.post_date).slice(0, 7)
+      if (!goalMonths.has(m)) goalMonths.set(m, p.goal_title || '')
+    }
+    const roadSoFar = [...goalMonths.entries()]
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .map(([m, title]) => ({
+        month: m,
+        title,
+        photoCount: personPosts
+          .filter((p) => String(p.post_date).slice(0, 7) === m).length,
+        thumb: personPosts
+          .find((p) => String(p.post_date).slice(0, 7) === m)?.photo_url || '',
+      }))
+
+    return (
+      <div className="person">
+        <div className="person-topbar">
+          <button type="button" className="secondary small" onClick={closePerson}>
+            &larr; Back
+          </button>
+        </div>
+
+        <header className="person-header">
+          <div className="day-label">
+            {isThisMonth
+              ? `Day ${dayOfMonth} of ${mName}`
+              : `${mName} ${monthDate(ym).getFullYear()}`}
+          </div>
+          <div className="person-name">{personName}</div>
+          <h2 className="person-goal">
+            {goalTitle || `No goal set for ${mName}`}
+          </h2>
+          <div className="muted">Started {startLabel}</div>
+        </header>
+
+        <div className="tabs" role="tablist">
+          {[
+            ['now', 'Now'],
+            ['dock', 'The Dream Dock'],
+            ['goals', 'Goals'],
+          ].map(([key, label]) => (
+            <button key={key} type="button" role="tab"
+              aria-selected={personTab === key}
+              className={personTab === key ? 'tab on' : 'tab'}
+              onClick={() => setPersonTab(key)}>
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {personLoading ? (
+          <p className="muted center">Loading…</p>
+        ) : personTab === 'now' ? (
+          <>
+            {heroPost ? (
+              <img className="hero" src={heroPost.photo_url}
+                alt={heroPost.note || 'Most recent photo'} />
+            ) : (
+              <div className="hero hero-empty muted">
+                No photo yet {isThisMonth ? 'this month' : `in ${mName}`}.
+              </div>
+            )}
+            {todayPost?.note && (
+              <p className="today-note">{todayPost.note}</p>
+            )}
+
+            <section className="card wide">
+              <h2>The month so far</h2>
+              <div className="dots">
+                {Array.from({ length: mDays }, (_, i) => {
+                  const day = i + 1
+                  const cls = postedDays.has(day) ? 'dot posted'
+                    : isThisMonth && day === dayOfMonth ? 'dot today'
+                    : isThisMonth && day > dayOfMonth ? 'dot future'
+                    : 'dot missed'
+                  return (
+                    <span key={day} className={cls}
+                      title={`${mName} ${day}`} />
+                  )
+                })}
+              </div>
+              <p className="muted small-text">
+                One dot per day of {mName}, orange on the days posted —
+                a missed day is just a missed rep.
+              </p>
+              {focusPost && renderCheerButton(focusPost)}
+            </section>
+
+            {focusPost && (
+              <section className="card wide">
+                <h2>Comments</h2>
+                {renderCommentBox(focusPost)}
+              </section>
+            )}
+
+            {isOwn && isThisMonth && (
+              <section className="card wide">
+                <h2>Today</h2>
+                {renderTodayPost()}
+              </section>
+            )}
+
+            <h2 className="feed-title">Day by day</h2>
+            {pastPosts.length === 0 ? (
+              <p className="muted center">
+                {todayPost
+                  ? 'Today’s post joins Day by day tomorrow.'
+                  : 'No days posted yet.'}
+              </p>
+            ) : (
+              <div className="feed">
+                {pastPosts.map((post) => (
+                  <article key={post.id} className="post">
+                    <div className="post-photo-wrap">
+                      <img src={post.photo_url} alt={post.note || 'Daily photo'} />
+                      <span className="day-badge">
+                        Day {Number(String(post.post_date).slice(8, 10))}
+                      </span>
+                    </div>
+                    <div className="post-body">
+                      <div className="post-author">{authorLabel(post)}</div>
+                      <div className="post-date">
+                        {prettyPostDate(post.post_date, today)}
+                      </div>
+                      {(post.goal_title || goalTitle) && (
+                        <div className="post-goal">{post.goal_title || goalTitle}</div>
+                      )}
+                      {post.note && <p className="post-note">{post.note}</p>}
+                      {renderCheerButton(post)}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </>
+        ) : personTab === 'dock' ? (
+          <>
+            <h2 className="feed-title">The Dream Dock</h2>
+            <p className="muted">
+              Ideas, pictures, and links {isOwn ? 'you’re' : `${personName} is`} saving
+              for later — future goals and what they point toward, all tied
+              up in one place until their month comes.
+            </p>
+            {dockSetupNeeded ? (
+              <div className="card wide">
+                <p className="muted">
+                  The Dream Dock isn&rsquo;t set up yet. It needs one small
+                  database step (the <strong>dock_items</strong> table in
+                  Supabase) — everything else in One works as usual.
+                </p>
+              </div>
+            ) : (
+              <>
+                {isOwn && !showDockForm && (
+                  <button type="button" onClick={() => setShowDockForm(true)}>
+                    + Add to the dock
+                  </button>
+                )}
+                {isOwn && showDockForm && (
+                  <form className="card wide" onSubmit={submitDockItem}>
+                    <label>What are you saving?</label>
+                    <div className="dock-kinds">
+                      {[
+                        ['idea', 'Idea'],
+                        ['photo', 'Photo'],
+                        ['link', 'Link'],
+                      ].map(([key, label]) => (
+                        <button key={key} type="button"
+                          className={dockKind === key ? 'tab on' : 'tab'}
+                          onClick={() => setDockKind(key)}>
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <label htmlFor="dock-text">
+                      {dockKind === 'idea' ? 'The idea'
+                        : dockKind === 'photo' ? 'A line about it (optional)'
+                        : 'What is it? (optional)'}
+                    </label>
+                    <input id="dock-text" maxLength={300} value={dockText}
+                      onChange={(e) => setDockText(e.target.value)}
+                      placeholder={dockKind === 'idea'
+                        ? 'e.g. December: a healthy breakfast every day' : ''} />
+                    {dockKind === 'link' && (
+                      <>
+                        <label htmlFor="dock-url">Link</label>
+                        <input id="dock-url" maxLength={1000} value={dockUrl}
+                          onChange={(e) => setDockUrl(e.target.value)}
+                          placeholder="https://…" />
+                      </>
+                    )}
+                    {dockKind !== 'link' && (
+                      <>
+                        <label htmlFor="dock-photo">
+                          Photo{dockKind === 'idea' ? ' (optional)' : ''}
+                        </label>
+                        <input id="dock-photo" type="file" accept="image/*"
+                          onChange={pickDockPhoto} />
+                        {dockPhotoPreview && (
+                          <img className="preview" src={dockPhotoPreview}
+                            alt="Dock photo preview" />
+                        )}
+                      </>
+                    )}
+                    <button type="submit" disabled={busy}>
+                      {busy ? 'Saving…' : 'Save to the dock'}
+                    </button>
+                    <button type="button" className="secondary"
+                      style={{ marginTop: '.5rem' }}
+                      onClick={() => setShowDockForm(false)}>
+                      Cancel
+                    </button>
+                  </form>
+                )}
+                {dockItems.length === 0 ? (
+                  <p className="muted center" style={{ marginTop: '1.25rem' }}>
+                    Nothing tied up here yet.
+                    {isOwn && ' When an idea for a future month pops up, tie it up here.'}
+                  </p>
+                ) : (
+                  <div className="feed" style={{ marginTop: '1.25rem' }}>
+                    {dockItems.map((item) => (
+                      <article key={item.id} className="post">
+                        {item.photo_url && (
+                          <img src={item.photo_url} alt={item.text || 'Dream Dock photo'} />
+                        )}
+                        <div className="post-body">
+                          <span className="dock-badge">
+                            {item.kind === 'photo' ? 'Photo'
+                              : item.kind === 'link' ? 'Link' : 'Idea'}
+                          </span>
+                          {item.text && <p className="post-note">{item.text}</p>}
+                          {item.url && (
+                            <p className="dock-url">
+                              <a href={item.url} target="_blank" rel="noreferrer">
+                                {item.url}
+                              </a>
+                            </p>
+                          )}
+                          {isOwn && (
+                            <button type="button" className="linkbtn"
+                              disabled={busy}
+                              onClick={() => removeDockItem(item)}>
+                              Take it off the dock
+                            </button>
+                          )}
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </>
+        ) : (
+          <>
+            <h2 className="feed-title">The road so far</h2>
+            <p className="muted">
+              Every month, one goal. Tap a month to see it.
+            </p>
+            {roadSoFar.length === 0 ? (
+              <p className="muted center">No goal months yet.</p>
+            ) : (
+              <div className="goal-list">
+                {roadSoFar.map((row) => (
+                  <button key={row.month} type="button" className="goal-row"
+                    onClick={() => {
+                      setView({ ...view, month: row.month })
+                      setPersonTab('now')
+                      if (typeof window !== 'undefined') window.scrollTo(0, 0)
+                    }}>
+                    {row.thumb ? (
+                      <img className="goal-thumb" src={row.thumb} alt="" />
+                    ) : (
+                      <span className="goal-thumb goal-thumb-empty">
+                        {(personName || 'M').charAt(0).toUpperCase()}
+                      </span>
+                    )}
+                    <span className="goal-row-main">
+                      <span className="goal-row-title">
+                        {row.title || `No goal set for ${monthLabel(row.month)}`}
+                      </span>
+                      <span className="goal-row-badge">
+                        {row.month === thisMonth
+                          ? 'This month'
+                          : `${monthLabel(row.month)} — lived`}
+                      </span>
+                      <span className="muted small-text">
+                        {monthLabel(row.month)} {monthDate(row.month).getFullYear()}
+                        {' · started '}
+                        {monthDate(row.month).toLocaleDateString(undefined, {
+                          month: 'short', day: 'numeric',
+                        })}
+                        {' · '}
+                        {row.photoCount} daily photo{row.photoCount === 1 ? '' : 's'}
+                      </span>
+                    </span>
+                    <span className="goal-row-arrow">&rarr;</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    )
   }
 
   return (
@@ -398,13 +1009,18 @@ export default function Home() {
         <div className="inside">
           <div className="topbar">
             <span>Signed in as <strong>{displayName(session.user)}</strong></span>
-            <span>
+            <span className="topbar-actions">
+              <button type="button" className="initial-btn"
+                title="Your page" aria-label="Your page"
+                onClick={() => openPerson(session.user.id, thisMonth)}>
+                {displayName(session.user).charAt(0).toUpperCase()}
+              </button>
               {savedName && !editingName && (
                 <button type="button" className="secondary small"
                   onClick={() => { setNameDraft(savedName); setEditingName(true) }}>
                   Change name
                 </button>
-              )}{' '}
+              )}
               <button type="button" className="secondary small" onClick={handleSignOut} disabled={busy}>
                 Sign out
               </button>
@@ -452,6 +1068,8 @@ export default function Home() {
                 Then refresh this page.
               </p>
             </div>
+          ) : view ? (
+            renderPersonPage()
           ) : (
             <>
               <section className="card wide countdown">
@@ -500,20 +1118,7 @@ export default function Home() {
 
               <section className="card wide">
                 <h2>Today</h2>
-                {myPostToday ? (
-                  <p className="muted">You&rsquo;ve posted today. That&rsquo;s the rep — see you tomorrow.</p>
-                ) : (
-                  <form onSubmit={submitPost}>
-                    <label htmlFor="photo">Today&rsquo;s photo</label>
-                    <input id="photo" type="file" accept="image/*" required onChange={pickPhoto} />
-                    {photoPreview && <img className="preview" src={photoPreview} alt="Your photo preview" />}
-                    <label htmlFor="note">Note</label>
-                    <textarea id="note" rows={3} maxLength={500} value={note}
-                      onChange={(e) => setNote(e.target.value)}
-                      placeholder="One quiet line about today…" />
-                    <button type="submit" disabled={busy}>{busy ? 'Posting…' : 'Post today'}</button>
-                  </form>
-                )}
+                {renderTodayPost()}
               </section>
 
               <h2 className="feed-title">Feed</h2>
@@ -523,45 +1128,30 @@ export default function Home() {
                 </p>
               ) : (
                 <div className="feed">
-                  {posts.map((post) => {
-                    const postCheers = cheers.filter((c) => c.post_id === post.id)
-                    const iCheered = postCheers.some((c) => c.user_id === session.user.id)
-                    return (
-                      <article key={post.id} className="post">
-                        <img src={post.photo_url} alt={post.note || 'Today’s photo'} />
-                        <div className="post-body">
-                          <div className="post-author">{authorLabel(post)}</div>
-                          <div className="post-date">{prettyPostDate(post.post_date, today)}</div>
-                          {post.goal_title && <div className="post-goal">{post.goal_title}</div>}
-                          {post.note && <p className="post-note">{post.note}</p>}
-                          <button type="button" className={iCheered ? 'cheer on' : 'cheer'}
-                            onClick={() => toggleCheer(post)}>
-                            {iCheered ? 'Cheered' : 'Cheers'}{postCheers.length ? ` · ${postCheers.length}` : ''}
-                          </button>
-                          <div className="comments">{renderComments(post)}</div>
-                          {replyTo[post.id] && (
-                            <div className="muted small-text">
-                              Replying…{' '}
-                              <button type="button" className="linkbtn"
-                                onClick={() => setReplyTo((r) => ({ ...r, [post.id]: null }))}>
-                                cancel
-                              </button>
-                            </div>
-                          )}
-                          <div className="comment-form">
-                            <input
-                              placeholder={replyTo[post.id] ? 'Reply' : 'Comment'}
-                              maxLength={500}
-                              value={commentDrafts[post.id] || ''}
-                              onChange={(e) => setCommentDrafts((d) => ({ ...d, [post.id]: e.target.value }))}
-                              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); submitComment(post) } }}
-                            />
-                            <button type="button" className="small" onClick={() => submitComment(post)}>Send</button>
-                          </div>
-                        </div>
-                      </article>
-                    )
-                  })}
+                  {posts.map((post) => (
+                    <article key={post.id} className="post">
+                      <img className="clickable" src={post.photo_url}
+                        alt={post.note || 'Today’s photo'}
+                        onClick={() => openPerson(
+                          post.user_id,
+                          String(post.post_date).slice(0, 7),
+                          authorLabel(post))} />
+                      <div className="post-body">
+                        <button type="button" className="post-author-btn"
+                          onClick={() => openPerson(
+                            post.user_id,
+                            String(post.post_date).slice(0, 7),
+                            authorLabel(post))}>
+                          {authorLabel(post)}
+                        </button>
+                        <div className="post-date">{prettyPostDate(post.post_date, today)}</div>
+                        {post.goal_title && <div className="post-goal">{post.goal_title}</div>}
+                        {post.note && <p className="post-note">{post.note}</p>}
+                        {renderCheerButton(post)}
+                        {renderCommentBox(post)}
+                      </div>
+                    </article>
+                  ))}
                 </div>
               )}
             </>
