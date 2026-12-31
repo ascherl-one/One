@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase, isSupabaseConfigured } from '../lib/supabaseClient'
 
 // ---------- date helpers (visitor's own local day) ----------
@@ -87,6 +87,9 @@ export default function Home() {
   const [nameDraft, setNameDraft] = useState('')
   const [editingName, setEditingName] = useState(false)
   const [showProfileEdit, setShowProfileEdit] = useState(false)
+  const [showProfileMenu, setShowProfileMenu] = useState(false)
+  const profileMenuRef = useRef(null)
+  const avatarInputRef = useRef(null)
 
   // personal page state: view = { userId, month: 'YYYY-MM', nameHint }
   const [view, setView] = useState(null)
@@ -168,6 +171,26 @@ export default function Home() {
     })
     return () => { mounted = false; subscription.unsubscribe() }
   }, [])
+
+  // Profile dropdown closes on a tap anywhere outside it.
+  useEffect(() => {
+    if (!showProfileMenu) return
+    function onPointerDown(e) {
+      if (profileMenuRef.current &&
+          !profileMenuRef.current.contains(e.target)) {
+        setShowProfileMenu(false)
+      }
+    }
+    function onKeyDown(e) {
+      if (e.key === 'Escape') setShowProfileMenu(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [showProfileMenu])
 
   const loadInside = useCallback(async () => {
     if (!session) return
@@ -278,6 +301,7 @@ export default function Home() {
     setPersonTab('now')
     setShowDockForm(false)
     setShowProfileEdit(false)
+    setShowProfileMenu(false)
     setView({ userId, month: month || thisMonth, nameHint: nameHint || '' })
     loadPerson(userId)
     if (typeof window !== 'undefined') window.scrollTo(0, 0)
@@ -1162,30 +1186,63 @@ export default function Home() {
           {!view && (
           <>
           <div className="topbar">
-            <button type="button" className="profile-btn"
-              title="Your page" aria-label="Your page"
-              onClick={() => openPerson(session.user.id, thisMonth)}>
-              {renderAvatar(displayName(session.user), myAvatar, 'top')}
-              <span className="profile-btn-text">
-                <span className="profile-btn-name">
-                  {displayName(session.user)}
+            <div className="profile-menu-wrap" ref={profileMenuRef}>
+              <button type="button" className="profile-btn"
+                title="Your profile" aria-label="Your profile"
+                aria-haspopup="menu" aria-expanded={showProfileMenu}
+                onClick={() => setShowProfileMenu((open) => !open)}>
+                {renderAvatar(displayName(session.user), myAvatar, 'top')}
+                <span className="profile-btn-text">
+                  <span className="profile-btn-name">
+                    {displayName(session.user)}
+                  </span>
+                  <span className="profile-btn-hint">
+                    {myAvatar ? 'Your page' : 'Add your photo'}
+                  </span>
                 </span>
-                <span className="profile-btn-hint">
-                  {myAvatar ? 'Your page' : 'Add your photo'}
+                <span className="profile-btn-chevron" aria-hidden="true">
+                  &#9662;
                 </span>
-              </span>
-            </button>
-            <span className="topbar-actions">
-              {savedName && !editingName && (
-                <button type="button" className="secondary small"
-                  onClick={() => { setNameDraft(savedName); setEditingName(true) }}>
-                  Change name
-                </button>
-              )}
-              <button type="button" className="secondary small" onClick={handleSignOut} disabled={busy}>
-                Sign out
               </button>
-            </span>
+              {showProfileMenu && (
+                <div className="profile-menu" role="menu">
+                  <button type="button" role="menuitem"
+                    className="profile-menu-item"
+                    onClick={() => openPerson(session.user.id, thisMonth)}>
+                    Your page
+                  </button>
+                  <button type="button" role="menuitem"
+                    className="profile-menu-item"
+                    onClick={() => {
+                      setShowProfileMenu(false)
+                      setNameDraft(savedName)
+                      setEditingName(true)
+                    }}>
+                    Change name
+                  </button>
+                  <button type="button" role="menuitem"
+                    className="profile-menu-item" disabled={busy}
+                    onClick={() => {
+                      setShowProfileMenu(false)
+                      avatarInputRef.current?.click()
+                    }}>
+                    Change photo
+                  </button>
+                  <button type="button" role="menuitem"
+                    className="profile-menu-item" disabled={busy}
+                    onClick={() => {
+                      setShowProfileMenu(false)
+                      handleSignOut()
+                    }}>
+                    Sign out
+                  </button>
+                </div>
+              )}
+              <input ref={avatarInputRef} className="visually-hidden"
+                type="file" accept="image/*" disabled={busy}
+                aria-label="Change profile photo"
+                onChange={pickAvatar} />
+            </div>
           </div>
 
           {(!savedName || editingName) && (
