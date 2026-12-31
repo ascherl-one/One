@@ -76,6 +76,8 @@ export default function Home() {
   const [note, setNote] = useState('')
   const [commentDrafts, setCommentDrafts] = useState({})
   const [replyTo, setReplyTo] = useState({}) // postId -> parent comment id
+  const [nameDraft, setNameDraft] = useState('')
+  const [editingName, setEditingName] = useState(false)
 
   const today = localDateString()
   const now = new Date()
@@ -87,6 +89,16 @@ export default function Home() {
     .toLocaleString(undefined, { month: 'long' })
   const myPostToday = posts.find(
     (p) => p.user_id === session?.user?.id && p.post_date === today)
+  // First name the user chose for their posts, if they've set one.
+  const savedName = String(
+    session?.user?.user_metadata?.full_name ||
+    session?.user?.user_metadata?.name || '').trim()
+  // Own older posts/comments were stored with the username (e.g.
+  // "Ascherl68"); once a name is set, show that name for them instead.
+  const authorLabel = (item) =>
+    item.user_id === session?.user?.id && savedName
+      ? savedName
+      : item.author_name || 'Member'
 
   useEffect(() => {
     if (!isSupabaseConfigured) return
@@ -181,6 +193,32 @@ export default function Home() {
     const { error: err } = await supabase.auth.signOut()
     setBusy(false)
     if (err) setError(err.message)
+  }
+  async function saveName(e) {
+    e.preventDefault()
+    const name = nameDraft.trim()
+    if (!name) return
+    setBusy(true); setError(''); setSuccess('')
+    const { data, error: err } = await supabase.auth.updateUser({
+      data: { full_name: name },
+    })
+    if (err) {
+      setBusy(false)
+      setError(`Your name didn't save: ${err.message}`)
+      return
+    }
+    if (data?.user) {
+      setSession((prev) => (prev ? { ...prev, user: data.user } : prev))
+    }
+    // Best effort: put the new name on your older posts too, so other
+    // people see it there as well. The name is saved either way.
+    await supabase.from('posts').update({ author_name: name })
+      .eq('user_id', session.user.id)
+    setPosts((prev) => prev.map((p) =>
+      p.user_id === session.user.id ? { ...p, author_name: name } : p))
+    setBusy(false)
+    setEditingName(false); setNameDraft('')
+    setSuccess('Name saved.')
   }
 
   // ---------- goal ----------
@@ -306,7 +344,7 @@ export default function Home() {
     const replies = (id) => list.filter((c) => c.parent_id === id)
     const row = (c, indent) => (
       <div key={c.id} className={indent ? 'comment reply' : 'comment'}>
-        <strong>{c.author_name || 'Member'}</strong> {c.body}{' '}
+        <strong>{authorLabel(c)}</strong> {c.body}{' '}
         <button type="button" className="linkbtn"
           onClick={() => setReplyTo((r) => ({ ...r, [post.id]: c.parent_id || c.id }))}>
           Reply
@@ -360,10 +398,46 @@ export default function Home() {
         <div className="inside">
           <div className="topbar">
             <span>Signed in as <strong>{displayName(session.user)}</strong></span>
-            <button type="button" className="secondary small" onClick={handleSignOut} disabled={busy}>
-              Sign out
-            </button>
+            <span>
+              {savedName && !editingName && (
+                <button type="button" className="secondary small"
+                  onClick={() => { setNameDraft(savedName); setEditingName(true) }}>
+                  Change name
+                </button>
+              )}{' '}
+              <button type="button" className="secondary small" onClick={handleSignOut} disabled={busy}>
+                Sign out
+              </button>
+            </span>
           </div>
+
+          {(!savedName || editingName) && (
+            <section className="card wide">
+              <h2>Your name</h2>
+              {!savedName && (
+                <p className="muted">
+                  What name should show on your posts? Your first name is plenty.
+                </p>
+              )}
+              <form onSubmit={saveName}>
+                <label htmlFor="your-name">First name</label>
+                <input id="your-name" required maxLength={40} autoComplete="given-name"
+                  value={nameDraft}
+                  onChange={(e) => setNameDraft(e.target.value)}
+                  placeholder="First name" />
+                <button type="submit" disabled={busy}>
+                  {busy ? 'Saving…' : 'Save name'}
+                </button>
+                {editingName && (
+                  <button type="button" className="secondary"
+                    style={{ marginTop: '.5rem' }}
+                    onClick={() => { setEditingName(false); setNameDraft('') }}>
+                    Cancel
+                  </button>
+                )}
+              </form>
+            </section>
+          )}
 
           {error && <div className="message error wide">{error}</div>}
           {success && <div className="message success wide">{success}</div>}
@@ -456,7 +530,7 @@ export default function Home() {
                       <article key={post.id} className="post">
                         <img src={post.photo_url} alt={post.note || 'Today’s photo'} />
                         <div className="post-body">
-                          <div className="post-author">{post.author_name || 'Member'}</div>
+                          <div className="post-author">{authorLabel(post)}</div>
                           <div className="post-date">{prettyPostDate(post.post_date, today)}</div>
                           {post.goal_title && <div className="post-goal">{post.goal_title}</div>}
                           {post.note && <p className="post-note">{post.note}</p>}
@@ -476,7 +550,7 @@ export default function Home() {
                           )}
                           <div className="comment-form">
                             <input
-                              placeholder={replyTo[post.id] ? 'Write a reply…' : 'Add a comment…'}
+                              placeholder={replyTo[post.id] ? 'Reply' : 'Comment'}
                               maxLength={500}
                               value={commentDrafts[post.id] || ''}
                               onChange={(e) => setCommentDrafts((d) => ({ ...d, [post.id]: e.target.value }))}
