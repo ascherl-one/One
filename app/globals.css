@@ -181,6 +181,7 @@ button.cheer.on { background: #e07840; color: #000; border-color: #e07840; }
 .comment strong { color: #f5f0e8; font-weight: 400; }
 .comment.reply { margin-left: 1rem; border-left: 2px solid #2a2a2a; padding-left: .6rem; }
 .linkbtn { width: auto; background: none; border: none; color: #e07840; padding: 0; font-size: .85rem; cursor: pointer; }
-.comment-form { display: flex; gap: .5rem; margin-top: .6rem; }
-.comment-form input { margin-bottom: 0; font-size: .92rem; }
+.comment-form { display: flex; flex-direction: column; gap: .5rem; margin-top: .6rem; }
+.comment-form input { margin-bottom: 0; font-size: .92rem; width: 100%; }
+.comment-form button { width: 100%; }
 .post-date { color: #b8ab98; font-size: .82rem; margin-top: .15rem; }
