@@ -86,6 +86,7 @@ export default function Home() {
   const [replyTo, setReplyTo] = useState({}) // postId -> parent comment id
   const [nameDraft, setNameDraft] = useState('')
   const [editingName, setEditingName] = useState(false)
+  const [showProfileEdit, setShowProfileEdit] = useState(false)
 
   // personal page state: view = { userId, month: 'YYYY-MM', nameHint }
   const [view, setView] = useState(null)
@@ -276,6 +277,7 @@ export default function Home() {
     setError(''); setSuccess('')
     setPersonTab('now')
     setShowDockForm(false)
+    setShowProfileEdit(false)
     setView({ userId, month: month || thisMonth, nameHint: nameHint || '' })
     loadPerson(userId)
     if (typeof window !== 'undefined') window.scrollTo(0, 0)
@@ -283,6 +285,7 @@ export default function Home() {
   function closePerson() {
     setView(null)
     setShowPostForm(false)
+    setShowProfileEdit(false)
     loadInside()
   }
 
@@ -338,7 +341,7 @@ export default function Home() {
     setPersonPosts((prev) => prev.map((p) =>
       p.user_id === session.user.id ? { ...p, author_name: name } : p))
     setBusy(false)
-    setEditingName(false); setNameDraft('')
+    setEditingName(false); setNameDraft(name)
     setSuccess('Name saved.')
   }
   async function pickAvatar(e) {
@@ -775,14 +778,20 @@ export default function Home() {
           <div className="person-avatar-wrap">
             {renderAvatar(personName, personAvatar, 'lg')}
             {isOwn && (
-              <>
-                <label htmlFor="avatar-photo" className="add-photo-btn">
-                  {busy ? 'Saving…' : myAvatar ? 'Change photo' : 'Add your photo'}
-                </label>
-                <input id="avatar-photo" className="visually-hidden"
-                  type="file" accept="image/*" disabled={busy}
-                  onChange={pickAvatar} />
-              </>
+              <button type="button" className="pencil-btn"
+                title="Edit profile" aria-label="Edit profile"
+                aria-expanded={showProfileEdit}
+                onClick={() => {
+                  setNameDraft(savedName)
+                  setShowProfileEdit((open) => !open)
+                }}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+                  aria-hidden="true">
+                  <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+                  <path d="m15 5 4 4" />
+                </svg>
+              </button>
             )}
           </div>
           <div className="person-header-main">
@@ -797,6 +806,38 @@ export default function Home() {
             </h2>
             <div className="muted">Started {startLabel}</div>
           </div>
+          {isOwn && showProfileEdit && (
+            <section className="card wide profile-edit-panel">
+              <h2>Edit profile</h2>
+              <label htmlFor="avatar-photo" className="add-photo-btn">
+                {busy ? 'Saving…' : myAvatar ? 'Change photo' : 'Add your photo'}
+              </label>
+              <input id="avatar-photo" className="visually-hidden"
+                type="file" accept="image/*" disabled={busy}
+                onChange={pickAvatar} />
+              <form onSubmit={saveName} className="profile-edit-name">
+                <label htmlFor="profile-name">First name</label>
+                <input id="profile-name" required maxLength={40}
+                  autoComplete="given-name"
+                  value={nameDraft}
+                  onChange={(e) => setNameDraft(e.target.value)}
+                  placeholder="First name" />
+                <button type="submit" disabled={busy}>
+                  {busy ? 'Saving…' : 'Save name'}
+                </button>
+              </form>
+              <div className="profile-edit-actions">
+                <button type="button" className="secondary"
+                  onClick={handleSignOut} disabled={busy}>
+                  Sign out
+                </button>
+                <button type="button" className="secondary"
+                  onClick={() => setShowProfileEdit(false)}>
+                  Close
+                </button>
+              </div>
+            </section>
+          )}
         </header>
 
         <div className="tabs" role="tablist">
@@ -1116,6 +1157,10 @@ export default function Home() {
         </>
       ) : (
         <div className="inside">
+          {/* Top bar is the way into your page from home; on a personal
+              page it would just repeat the profile, so it hides there. */}
+          {!view && (
+          <>
           <div className="topbar">
             <button type="button" className="profile-btn"
               title="Your page" aria-label="Your page"
@@ -1169,6 +1214,8 @@ export default function Home() {
                 )}
               </form>
             </section>
+          )}
+          </>
           )}
 
           {error && <div className="message error wide">{error}</div>}
