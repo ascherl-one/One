@@ -183,3 +183,4 @@ button.cheer.on { background: #e07840; color: #000; border-color: #e07840; }
 .linkbtn { width: auto; background: none; border: none; color: #e07840; padding: 0; font-size: .85rem; cursor: pointer; }
 .comment-form { display: flex; gap: .5rem; margin-top: .6rem; }
 .comment-form input { margin-bottom: 0; font-size: .92rem; }
+.post-date { color: #b8ab98; font-size: .82rem; margin-top: .15rem; }

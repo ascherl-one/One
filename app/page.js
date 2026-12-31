@@ -17,9 +17,23 @@ function daysInMonth(d = new Date()) {
   return new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()
 }
 function displayName(user) {
+  const meta = user?.user_metadata?.full_name || user?.user_metadata?.name
+  if (meta && String(meta).trim()) return String(meta).trim()
   if (!user?.email) return 'Member'
-  const name = user.email.split('@')[0].split('+')[0].replace(/[._-]+/g, ' ').trim()
+  const name = user.email.split('@')[0].split('+')[0]
+    .replace(/[._-]+/g, ' ').replace(/\d+$/g, '').trim()
   return name ? name.replace(/\b\w/g, (c) => c.toUpperCase()) : 'Member'
+}
+function prettyPostDate(postDate, today) {
+  if (postDate === today) return 'Today'
+  const d = new Date(`${postDate}T12:00:00`)
+  const yesterday = new Date(`${today}T12:00:00`)
+  yesterday.setDate(yesterday.getDate() - 1)
+  if (localDateString(yesterday) === postDate) return 'Yesterday'
+  return d.toLocaleDateString(undefined, {
+    weekday: 'short', month: 'short', day: 'numeric',
+    ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}),
+  })
 }
 function isMissingSetup(err) {
   if (!err) return false
@@ -48,9 +62,11 @@ export default function Home() {
 
   // inside-the-app state
   const [setupNeeded, setSetupNeeded] = useState(false)
+  const [insideLoading, setInsideLoading] = useState(true)
   const [goal, setGoal] = useState(null)
   const [goalDraft, setGoalDraft] = useState('')
   const [editingGoal, setEditingGoal] = useState(false)
+  const [showLateGoalForm, setShowLateGoalForm] = useState(false)
   const [posts, setPosts] = useState([])
   const [cheers, setCheers] = useState([])
   const [comments, setComments] = useState([])
@@ -67,7 +83,10 @@ export default function Home() {
   const totalDays = daysInMonth(now)
   const daysLeft = totalDays - dayOfMonth
   const monthName = now.toLocaleString(undefined, { month: 'long' })
-  const myPostToday = posts.find((p) => p.user_id === session?.user?.id)
+  const nextMonthName = new Date(now.getFullYear(), now.getMonth() + 1, 1)
+    .toLocaleString(undefined, { month: 'long' })
+  const myPostToday = posts.find(
+    (p) => p.user_id === session?.user?.id && p.post_date === today)
 
   useEffect(() => {
     if (!isSupabaseConfigured) return
@@ -87,25 +106,42 @@ export default function Home() {
   const loadInside = useCallback(async () => {
     if (!session) return
     const uid = session.user.id
+    const thisMonth = monthStartString().slice(0, 7) // YYYY-MM
     const [goalRes, postsRes, mineRes] = await Promise.all([
-      supabase.from('goals').select('*').eq('user_id', uid).eq('month', monthStartString()).maybeSingle(),
-      supabase.from('posts').select('*').eq('post_date', today).order('created_at', { ascending: false }),
+      // Fetch recent goals and match this month in code, so the goal is
+      // found however the month value comes back (date or timestamp).
+      supabase.from('goals').select('*').eq('user_id', uid)
+        .order('month', { ascending: false }).limit(24),
+      // Whole feed, newest first — not just today.
+      supabase.from('posts').select('*')
+        .order('post_date', { ascending: false })
+        .order('created_at', { ascending: false })
+        .limit(200),
       supabase.from('posts').select('post_date').eq('user_id', uid)
         .gte('post_date', monthStartString()).lte('post_date', today),
     ])
     const firstErr = goalRes.error || postsRes.error || mineRes.error
-    if (firstErr) {
-      if (isMissingSetup(firstErr)) { setSetupNeeded(true); return }
-      setError(firstErr.message); return
+    if (firstErr && isMissingSetup(firstErr)) {
+      setSetupNeeded(true); setInsideLoading(false); return
     }
     setSetupNeeded(false)
-    setGoal(goalRes.data || null)
-    const todays = postsRes.data || []
-    setPosts(todays)
-    setMyMonthDates((mineRes.data || []).map((r) => r.post_date))
+    // One failed query shouldn't blank the rest of the page.
+    if (goalRes.error) setError(`Couldn't load your goal: ${goalRes.error.message}`)
+    else {
+      const mine = (goalRes.data || [])
+        .find((g) => String(g.month).slice(0, 7) === thisMonth)
+      setGoal(mine || null)
+    }
+    if (postsRes.error) setError(`Couldn't load the feed: ${postsRes.error.message}`)
+    const allPosts = postsRes.data || []
+    setPosts(allPosts)
+    if (!mineRes.error) {
+      setMyMonthDates((mineRes.data || []).map((r) => r.post_date))
+    }
+    setInsideLoading(false)
 
-    if (todays.length) {
-      const ids = todays.map((p) => p.id)
+    if (allPosts.length) {
+      const ids = allPosts.map((p) => p.id)
       const [cheersRes, commentsRes] = await Promise.all([
         supabase.from('cheers').select('*').in('post_id', ids),
         supabase.from('comments').select('*').in('post_id', ids).order('created_at', { ascending: true }),
@@ -152,18 +188,32 @@ export default function Home() {
     e.preventDefault()
     const title = goalDraft.trim()
     if (!title) return
-    setBusy(true); setError('')
-    const row = { user_id: session.user.id, month: monthStartString(), title }
-    const { error: err } = goal
-      ? await supabase.from('goals').update({ title }).eq('id', goal.id)
-      : await supabase.from('goals').insert(row)
+    setBusy(true); setError(''); setSuccess('')
+    // Save, then show the returned row right away so the goal is visible
+    // without relying on a reload. If a row for this month already
+    // exists (unique user_id+month), update it instead of erroring.
+    let { data, error: err } = goal?.id
+      ? await supabase.from('goals').update({ title })
+          .eq('id', goal.id).select().single()
+      : await supabase.from('goals')
+          .insert({ user_id: session.user.id, month: monthStartString(), title })
+          .select().single()
+    if (err?.code === '23505') {
+      ;({ data, error: err } = await supabase.from('goals')
+        .update({ title })
+        .eq('user_id', session.user.id)
+        .eq('month', monthStartString())
+        .select().single())
+    }
     setBusy(false)
     if (err) {
-      if (isMissingSetup(err)) setSetupNeeded(true); else setError(err.message)
+      if (isMissingSetup(err)) setSetupNeeded(true)
+      else setError(`Your goal didn't save: ${err.message}`)
       return
     }
-    setEditingGoal(false); setGoalDraft('')
-    loadInside()
+    setGoal(data)
+    setEditingGoal(false); setShowLateGoalForm(false); setGoalDraft('')
+    setSuccess('Goal saved.')
   }
 
   // ---------- today's post ----------
@@ -309,7 +359,7 @@ export default function Home() {
       ) : (
         <div className="inside">
           <div className="topbar">
-            <span>Signed in as <strong>{session.user.email}</strong></span>
+            <span>Signed in as <strong>{displayName(session.user)}</strong></span>
             <button type="button" className="secondary small" onClick={handleSignOut} disabled={busy}>
               Sign out
             </button>
@@ -339,7 +389,9 @@ export default function Home() {
 
               <section className="card wide">
                 <h2>{monthName}&rsquo;s goal</h2>
-                {goal && !editingGoal ? (
+                {insideLoading ? (
+                  <p className="muted">Loading&hellip;</p>
+                ) : goal && !editingGoal ? (
                   <>
                     <p className="goal-title">{goal.title}</p>
                     {dayOfMonth === 1 ? (
@@ -350,6 +402,16 @@ export default function Home() {
                     ) : (
                       <p className="muted">One goal all month. A new one starts on the 1st.</p>
                     )}
+                  </>
+                ) : !goal && dayOfMonth > 7 && !showLateGoalForm ? (
+                  <>
+                    <p className="muted">
+                      No goal set for {monthName}. A new goal starts {nextMonthName} 1.
+                    </p>
+                    <button type="button" className="secondary"
+                      onClick={() => setShowLateGoalForm(true)}>
+                      Set one for the rest of {monthName}
+                    </button>
                   </>
                 ) : (
                   <form onSubmit={saveGoal}>
@@ -380,9 +442,11 @@ export default function Home() {
                 )}
               </section>
 
-              <h2 className="feed-title">Today&rsquo;s feed</h2>
+              <h2 className="feed-title">Feed</h2>
               {posts.length === 0 ? (
-                <p className="muted center">No posts yet today. Yours could be first.</p>
+                <p className="muted center">
+                  {insideLoading ? 'Loading…' : 'No posts yet. Yours could be first.'}
+                </p>
               ) : (
                 <div className="feed">
                   {posts.map((post) => {
@@ -393,6 +457,7 @@ export default function Home() {
                         <img src={post.photo_url} alt={post.note || 'Today’s photo'} />
                         <div className="post-body">
                           <div className="post-author">{post.author_name || 'Member'}</div>
+                          <div className="post-date">{prettyPostDate(post.post_date, today)}</div>
                           {post.goal_title && <div className="post-goal">{post.goal_title}</div>}
                           {post.note && <p className="post-note">{post.note}</p>}
                           <button type="button" className={iCheered ? 'cheer on' : 'cheer'}
