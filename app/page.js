@@ -42,6 +42,17 @@ function prettyPostDate(postDate, today) {
     ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}),
   })
 }
+// Flexible rest days: a weekly rhythm becomes a monthly rep target
+// based on the days left in the month, today included. 6 days a week
+// on Jan 1 (31 days) = floor(31 * 6 / 7) = 26 reps, 5 floating rests.
+function targetDaysFor(daysPerWeek, remainingDays) {
+  return Math.max(1, Math.floor((remainingDays * daysPerWeek) / 7))
+}
+function frequencyLabel(daysPerWeek) {
+  if (daysPerWeek >= 7) return 'Every day'
+  if (daysPerWeek === 1) return '1 day a week'
+  return `${daysPerWeek} days a week`
+}
 function isMissingSetup(err) {
   if (!err) return false
   const msg = `${err.code || ''} ${err.message || ''}`.toLowerCase()
@@ -72,6 +83,7 @@ export default function Home() {
   const [insideLoading, setInsideLoading] = useState(true)
   const [goal, setGoal] = useState(null)
   const [goalDraft, setGoalDraft] = useState('')
+  const [goalDaysDraft, setGoalDaysDraft] = useState(7)
   const [editingGoal, setEditingGoal] = useState(false)
   const [showLateGoalForm, setShowLateGoalForm] = useState(false)
   const [posts, setPosts] = useState([])
@@ -115,6 +127,12 @@ export default function Home() {
   const nextMonthName = new Date(now.getFullYear(), now.getMonth() + 1, 1)
     .toLocaleString(undefined, { month: 'long' })
   const thisMonth = today.slice(0, 7) // YYYY-MM
+  const remainingDays = totalDays - dayOfMonth + 1 // today included
+  const draftTarget = targetDaysFor(goalDaysDraft, remainingDays)
+  // Old goals predate target_days: every day, target = days in month.
+  const goalTarget = goal?.target_days ?? totalDays
+  const goalFrequency = goal?.days_per_week ?? 7
+  const myRepCount = new Set(myMonthDates).size
   const myPostToday = posts.find(
     (p) => p.user_id === session?.user?.id && p.post_date === today)
   // First name the user chose for their posts, if they've set one.
@@ -155,6 +173,16 @@ export default function Home() {
     return msg.includes('author_avatar') &&
       (msg.includes('pgrst204') || msg.includes('42703') ||
         msg.includes('column') || msg.includes('schema cache'))
+  }
+
+  // days_per_week / target_days are newer goal columns; until their
+  // SQL has been run, goal saves retry with the title only.
+  function isMissingGoalColumns(err) {
+    if (!err) return false
+    const msg = `${err.code || ''} ${err.message || ''}`.toLowerCase()
+    return msg.includes('pgrst204') || msg.includes('schema cache') ||
+      ((msg.includes('days_per_week') || msg.includes('target_days')) &&
+        (msg.includes('42703') || msg.includes('column')))
   }
 
   useEffect(() => {
@@ -414,21 +442,34 @@ export default function Home() {
     const title = goalDraft.trim()
     if (!title) return
     setBusy(true); setError(''); setSuccess('')
+    const days_per_week = goalDaysDraft
+    const target_days = targetDaysFor(days_per_week, remainingDays)
     // Save, then show the returned row right away so the goal is visible
     // without relying on a reload. If a row for this month already
     // exists (unique user_id+month), update it instead of erroring.
-    let { data, error: err } = goal?.id
-      ? await supabase.from('goals').update({ title })
-          .eq('id', goal.id).select().single()
-      : await supabase.from('goals')
-          .insert({ user_id: session.user.id, month: monthStartString(), title })
+    async function writeGoal(fields) {
+      let result = goal?.id
+        ? await supabase.from('goals').update(fields)
+            .eq('id', goal.id).select().single()
+        : await supabase.from('goals')
+            .insert({
+              user_id: session.user.id, month: monthStartString(), ...fields,
+            })
+            .select().single()
+      if (result.error?.code === '23505') {
+        result = await supabase.from('goals')
+          .update(fields)
+          .eq('user_id', session.user.id)
+          .eq('month', monthStartString())
           .select().single()
-    if (err?.code === '23505') {
-      ;({ data, error: err } = await supabase.from('goals')
-        .update({ title })
-        .eq('user_id', session.user.id)
-        .eq('month', monthStartString())
-        .select().single())
+      }
+      return result
+    }
+    let { data, error: err } = await writeGoal({ title, days_per_week, target_days })
+    if (isMissingGoalColumns(err)) {
+      // Columns not added yet: save the title alone so goal saving
+      // never breaks; the chosen rhythm still shows for this session.
+      ;({ data, error: err } = await writeGoal({ title }))
     }
     setBusy(false)
     if (err) {
@@ -436,8 +477,9 @@ export default function Home() {
       else setError(`Your goal didn't save: ${err.message}`)
       return
     }
-    setGoal(data)
-    setEditingGoal(false); setShowLateGoalForm(false); setGoalDraft('')
+    setGoal({ ...data, days_per_week, target_days })
+    setEditingGoal(false); setShowLateGoalForm(false)
+    setGoalDraft(''); setGoalDaysDraft(7)
     setSuccess('Goal saved.')
   }
 
@@ -620,14 +662,23 @@ export default function Home() {
 
   const repDots = useMemo(() => {
     const posted = new Set(myMonthDates.map((d) => Number(d.slice(8, 10))))
+    // Blank days allowed before they count as missed: the floating
+    // rest days. Every-day goals have an allowance of 0.
+    const restAllowance = Math.max(0, totalDays - goalTarget)
+    let blankPast = 0
     return Array.from({ length: totalDays }, (_, i) => {
       const day = i + 1
-      const cls = posted.has(day) ? 'dot posted'
-        : day < dayOfMonth ? 'dot missed'
-        : day === dayOfMonth ? 'dot today' : 'dot future'
+      let cls
+      if (posted.has(day)) cls = 'dot posted'
+      else if (day === dayOfMonth) cls = 'dot today'
+      else if (day > dayOfMonth) cls = 'dot future'
+      else {
+        blankPast += 1
+        cls = blankPast <= restAllowance ? 'dot rest' : 'dot missed'
+      }
       return <span key={day} className={cls} title={`${monthName} ${day}`} />
     })
-  }, [myMonthDates, totalDays, dayOfMonth, monthName])
+  }, [myMonthDates, totalDays, dayOfMonth, monthName, goalTarget])
 
   function renderComments(post) {
     const list = comments.filter((c) => c.post_id === post.id)
@@ -764,6 +815,24 @@ export default function Home() {
     const pastPosts = monthPosts.filter((p) => p.post_date < today)
     const postedDays = new Set(
       monthPosts.map((p) => Number(String(p.post_date).slice(8, 10))))
+    // Floating rest days for this month, from its goal row. Months
+    // with no target keep the old behavior: every blank day missed.
+    const personTarget = goalRow?.target_days ?? null
+    const personRestAllowance = personTarget
+      ? Math.max(0, mDays - personTarget) : 0
+    let personBlankPast = 0
+    const personDots = Array.from({ length: mDays }, (_, i) => {
+      const day = i + 1
+      let cls
+      if (postedDays.has(day)) cls = 'dot posted'
+      else if (isThisMonth && day === dayOfMonth) cls = 'dot today'
+      else if (isThisMonth && day > dayOfMonth) cls = 'dot future'
+      else {
+        personBlankPast += 1
+        cls = personBlankPast <= personRestAllowance ? 'dot rest' : 'dot missed'
+      }
+      return <span key={day} className={cls} title={`${mName} ${day}`} />
+    })
     const startLabel = monthDate(ym).toLocaleDateString(undefined, {
       weekday: 'long', month: 'long', day: 'numeric',
       ...(monthDate(ym).getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}),
@@ -773,17 +842,26 @@ export default function Home() {
     // no goal row (goal title taken from those posts).
     const goalMonths = new Map()
     for (const g of personGoals) {
-      goalMonths.set(String(g.month).slice(0, 7), g.title)
+      goalMonths.set(String(g.month).slice(0, 7), {
+        title: g.title,
+        targetDays: g.target_days ?? null,
+      })
     }
     for (const p of personPosts) {
       const m = String(p.post_date).slice(0, 7)
-      if (!goalMonths.has(m)) goalMonths.set(m, p.goal_title || '')
+      if (!goalMonths.has(m)) {
+        goalMonths.set(m, { title: p.goal_title || '', targetDays: null })
+      }
     }
     const roadSoFar = [...goalMonths.entries()]
       .sort((a, b) => b[0].localeCompare(a[0]))
-      .map(([m, title]) => ({
+      .map(([m, info]) => ({
         month: m,
-        title,
+        title: info.title,
+        targetDays: info.targetDays,
+        repCount: new Set(personPosts
+          .filter((p) => String(p.post_date).slice(0, 7) === m)
+          .map((p) => p.post_date)).size,
         photoCount: personPosts
           .filter((p) => String(p.post_date).slice(0, 7) === m).length,
         thumb: personPosts
@@ -897,22 +975,21 @@ export default function Home() {
 
             <section className="card wide">
               <h2>The month so far</h2>
-              <div className="dots">
-                {Array.from({ length: mDays }, (_, i) => {
-                  const day = i + 1
-                  const cls = postedDays.has(day) ? 'dot posted'
-                    : isThisMonth && day === dayOfMonth ? 'dot today'
-                    : isThisMonth && day > dayOfMonth ? 'dot future'
-                    : 'dot missed'
-                  return (
-                    <span key={day} className={cls}
-                      title={`${mName} ${day}`} />
-                  )
-                })}
-              </div>
+              <div className="dots">{personDots}</div>
               <p className="muted small-text">
-                One dot per day of {mName}, orange on the days posted —
-                a missed day is just a missed rep.
+                {personTarget ? (
+                  <>
+                    One dot per day of {mName}, orange on the days posted.
+                    {' '}{postedDays.size} of {personTarget} reps — rest
+                    days float, take them any day. A missed day is just a
+                    missed rep.
+                  </>
+                ) : (
+                  <>
+                    One dot per day of {mName}, orange on the days posted —
+                    a missed day is just a missed rep.
+                  </>
+                )}
               </p>
               {focusPost && renderCheerButton(focusPost)}
             </section>
@@ -1126,7 +1203,9 @@ export default function Home() {
                           month: 'short', day: 'numeric',
                         })}
                         {' · '}
-                        {row.photoCount} daily photo{row.photoCount === 1 ? '' : 's'}
+                        {row.targetDays
+                          ? `${row.repCount} of ${row.targetDays} reps`
+                          : `${row.photoCount} daily photo${row.photoCount === 1 ? '' : 's'}`}
                       </span>
                     </span>
                     <span className="goal-row-arrow">&rarr;</span>
@@ -1296,7 +1375,11 @@ export default function Home() {
                 <div className="count-big">{daysLeft === 0 ? 'Last day' : `${daysLeft} day${daysLeft === 1 ? '' : 's'} left`}</div>
                 <div className="muted">Day {dayOfMonth} of {totalDays} in {monthName}</div>
                 <div className="dots">{repDots}</div>
-                <div className="muted small-text">Orange = posted · Grey = missed</div>
+                <div className="muted small-text">
+                  {goalTarget < totalDays
+                    ? 'Orange = posted · Soft = rest day · Grey = missed'
+                    : 'Orange = posted · Grey = missed'}
+                </div>
               </section>
 
               <section className="card wide compact goal-card">
@@ -1306,9 +1389,16 @@ export default function Home() {
                 ) : goal && !editingGoal ? (
                   <>
                     <p className="goal-title">{goal.title}</p>
+                    <p className="muted">
+                      {frequencyLabel(goalFrequency)} · {myRepCount} of {goalTarget} reps
+                    </p>
                     {dayOfMonth === 1 ? (
                       <button type="button" className="secondary"
-                        onClick={() => { setGoalDraft(goal.title); setEditingGoal(true) }}>
+                        onClick={() => {
+                          setGoalDraft(goal.title)
+                          setGoalDaysDraft(goal.days_per_week ?? 7)
+                          setEditingGoal(true)
+                        }}>
                         Change goal (1st of the month only)
                       </button>
                     ) : (
@@ -1331,6 +1421,28 @@ export default function Home() {
                     <input id="goal" required maxLength={120} value={goalDraft}
                       onChange={(e) => setGoalDraft(e.target.value)}
                       placeholder="e.g. A healthy breakfast every day" />
+                    <label htmlFor="goal-days">
+                      How many days a week do you want to do it?
+                    </label>
+                    <select id="goal-days" value={goalDaysDraft}
+                      onChange={(e) => setGoalDaysDraft(Number(e.target.value))}>
+                      <option value={7}>Every day</option>
+                      <option value={6}>6 days a week</option>
+                      <option value={5}>5 days a week</option>
+                      <option value={4}>4 days a week</option>
+                      <option value={3}>3 days a week</option>
+                      <option value={2}>2 days a week</option>
+                      <option value={1}>1 day a week</option>
+                    </select>
+                    <p className="muted small-text goal-days-help">
+                      {goalDaysDraft >= 7
+                        ? remainingDays === totalDays
+                          ? `That's all ${totalDays} days in ${monthName}.`
+                          : `That's all ${remainingDays} days left in ${monthName}.`
+                        : remainingDays === totalDays
+                          ? `That's ${draftTarget} day${draftTarget === 1 ? '' : 's'} in ${monthName}. Rest days float — take them any day.`
+                          : `That's ${draftTarget} day${draftTarget === 1 ? '' : 's'} in the rest of ${monthName}. Rest days float — take them any day.`}
+                    </p>
                     <button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Set my goal'}</button>
                   </form>
                 )}
